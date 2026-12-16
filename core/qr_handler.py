@@ -14,11 +14,13 @@ class PayloadError(Exception):
 
 
 def build_payload(signer: str, timestamp: str, signature_der: bytes,
-                  byte_length: int, key_id: str) -> str:
-    """JSON ringkas. `n` = batas byte dokumen asli, `kid` = id kunci publik."""
-    return json.dumps({"signer": signer, "alg": ALG, "timestamp": timestamp,
-                       "sig": b64encode(signature_der), "n": byte_length, "kid": key_id},
-                      separators=(",", ":"))
+                  byte_length: int, key_id: str, doc_id: str = "") -> str:
+    """JSON ringkas. `n` = batas byte dokumen asli, `kid` = id kunci publik, `did` = id dokumen."""
+    data = {"signer": signer, "alg": ALG, "timestamp": timestamp,
+            "sig": b64encode(signature_der), "n": byte_length, "kid": key_id}
+    if doc_id:
+        data["did"] = doc_id
+    return json.dumps(data, separators=(",", ":"))
 
 
 def parse_payload(text: str) -> dict:
@@ -32,7 +34,7 @@ def parse_payload(text: str) -> dict:
             raise ValueError
         return {"signer": str(p.get("signer", ""))[:100], "timestamp": str(p.get("timestamp", "")),
                 "alg": p["alg"], "sig_bytes": sig, "sig_b64": p["sig"], "n": n,
-                "kid": str(p.get("kid", ""))}
+                "kid": str(p.get("kid", "")), "doc_id": str(p.get("did", ""))}
     except (ValueError, KeyError, TypeError):
         raise PayloadError("Isi QR bukan tanda tangan yang dikenali.")
 

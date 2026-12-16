@@ -33,9 +33,9 @@ def validate_pdf(data: bytes):
     doc.close()
 
 
-def stamp_qr_incremental(original: bytes, qr_png: bytes, size: float = 110,
+def stamp_qr_incremental(original: bytes, qr_png: bytes, size: float = 57,
                          margin: float = 20) -> bytes:
-    """Tempel QR di pojok kanan bawah halaman terakhir (incremental update)."""
+    """Tempel QR (~2 cm = 57 pt) di pojok kanan bawah halaman terakhir (incremental update)."""
     validate_pdf(original)
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "doc.pdf")
