@@ -1,7 +1,9 @@
 """Alur lengkap Sign & Verify yang menggabungkan seluruh modul inti."""
 from datetime import datetime, timezone
+from pathlib import Path
+import uuid
 
-from . import key_manager, pdf_processor, qr_handler, signer
+from . import key_manager, media_processor, pdf_processor, qr_handler, signer, supabase_store
 
 
 def sign_document(pdf_bytes: bytes, private_key, signer_name: str) -> dict:
@@ -70,4 +72,126 @@ def verify_document(signed_pdf: bytes, public_key) -> dict:
         res.update(status="INVALID", message=f"INVALID / TAMPERED: {why}")
         return res
     res.update(status="VALID", message="Tanda tangan valid. Dokumen asli dan tidak berubah sejak ditandatangani.")
+    return res
+
+
+_MIME_MAP = {
+    "pdf": "application/pdf",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+
+def sign_any_file(file_bytes: bytes, filename: str, private_key, signer_name: str,
+                  save_to_supabase: bool = True) -> dict:
+    """SIGN multi-format (PDF, PNG, JPEG, DOCX) + simpan file asli ke Supabase jika aktif."""
+    ext = Path(filename).suffix.lower().lstrip(".")
+    if ext not in _MIME_MAP:
+        raise ValueError(f"Format '.{ext}' belum didukung. Gunakan PDF, PNG, JPEG, atau DOCX.")
+
+    signer_name = (signer_name or "").strip()[:60] or "Tanpa nama"
+    n = len(file_bytes)
+    digest = signer.sha256_digest(file_bytes)
+    signature = signer.sign_digest(private_key, digest)
+    timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    kid = key_manager.fingerprint(private_key)[:16]
+    doc_id = uuid.uuid4().hex[:12]
+
+    payload = qr_handler.build_payload(signer_name, timestamp, signature, n, kid, doc_id=doc_id)
+    qr_png = qr_handler.generate_qr_png(payload)
+
+    if ext == "pdf":
+        pdf_processor.validate_pdf(file_bytes)
+        signed_bytes = pdf_processor.stamp_qr_incremental(file_bytes, qr_png, size=57)
+        out_ext = "pdf"
+    elif ext in ("png", "jpg", "jpeg"):
+        signed_bytes = media_processor.stamp_qr_on_image(file_bytes, qr_png, ext=ext)
+        out_ext = ext
+    else:  # docx
+        signed_bytes = media_processor.stamp_qr_on_docx(file_bytes, qr_png, size_cm=2.0)
+        out_ext = "docx"
+
+    supa_saved = False
+    supa_error = None
+    if save_to_supabase and supabase_store.is_configured():
+        try:
+            supabase_store.save_document_record(
+                doc_id=doc_id,
+                filename=filename,
+                file_type=ext,
+                mime_type=_MIME_MAP[ext],
+                signer=signer_name,
+                timestamp=timestamp,
+                digest_hex=digest.hex(),
+                signature_b64=signer.b64encode(signature),
+                key_id=kid,
+                original_bytes=file_bytes,
+            )
+            supa_saved = True
+        except supabase_store.SupabaseError as e:
+            supa_error = str(e)
+
+    return {
+        "signed_bytes": signed_bytes,
+        "signed_pdf": signed_bytes if ext == "pdf" else None,
+        "out_ext": out_ext,
+        "mime_type": _MIME_MAP[out_ext],
+        "digest": digest.hex(),
+        "signature_b64": signer.b64encode(signature),
+        "payload": payload,
+        "qr_png": qr_png,
+        "signer": signer_name,
+        "timestamp": timestamp,
+        "byte_boundary": n,
+        "key_id": kid,
+        "doc_id": doc_id,
+        "supabase_saved": supa_saved,
+        "supabase_error": supa_error,
+    }
+
+
+def verify_qr_payload_with_supabase(qr_text: str, public_key=None) -> dict:
+    """Verifikasi QR hasil scan kamera/gambar & ambil file asli dari Supabase."""
+    res = {"status": "ERROR", "message": "", "signer": None, "timestamp": None,
+           "doc_id": None, "record": None}
+    try:
+        p = qr_handler.parse_payload(qr_text)
+    except qr_handler.PayloadError as e:
+        res["message"] = str(e)
+        return res
+
+    res.update(signer=p["signer"], timestamp=p["timestamp"], doc_id=p["doc_id"])
+    if not p["doc_id"]:
+        res.update(status="NO_DOC_ID",
+                   message="QR ini tidak memiliki ID dokumen (dibuat sebelum fitur Supabase aktif).")
+        return res
+
+    if not supabase_store.is_configured():
+        res.update(status="ERROR", message="Supabase belum dikonfigurasi.")
+        return res
+
+    try:
+        record = supabase_store.get_document_record(p["doc_id"])
+    except supabase_store.SupabaseError as e:
+        res["message"] = str(e)
+        return res
+
+    if not record:
+        res.update(status="NOT_FOUND", message=f"Dokumen dengan ID '{p['doc_id']}' tidak ditemukan di Supabase.")
+        return res
+
+    res["record"] = record
+    if public_key is not None:
+        digest = signer.sha256_digest(record["original_bytes"])
+        if p["kid"] and p["kid"] != key_manager.fingerprint(public_key)[:16]:
+            res.update(status="KEY_MISMATCH",
+                       message="Kunci publik tidak cocok dengan penanda tangan dokumen.")
+            return res
+        if not signer.verify_digest(public_key, digest, p["sig_bytes"]):
+            res.update(status="INVALID", message="Tanda tangan ECDSA tidak valid terhadap file asli.")
+            return res
+
+    res.update(status="VALID", message="QR valid dan file asli berhasil diambil dari Supabase.")
     return res
