@@ -2,3 +2,4 @@
 *.pdf binary
 *.png binary
 *.pem binary
+* text=auto eol=lf
