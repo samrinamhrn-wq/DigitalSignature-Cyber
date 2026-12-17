@@ -1,5 +1,6 @@
 """Alur lengkap Sign & Verify yang menggabungkan seluruh modul inti."""
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import uuid
 
@@ -83,6 +84,28 @@ _MIME_MAP = {
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 }
 
+_SIGNED_HASHES_PATH = Path(__file__).resolve().parent.parent / "data" / "signed_hashes.json"
+
+
+def _save_signed_hash(doc_id: str, signed_bytes: bytes) -> None:
+    try:
+        _SIGNED_HASHES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        data = json.loads(_SIGNED_HASHES_PATH.read_text(encoding="utf-8")) if _SIGNED_HASHES_PATH.exists() else {}
+        data[doc_id] = signer.sha256_digest(signed_bytes).hex()
+        _SIGNED_HASHES_PATH.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _get_signed_hash(doc_id: str) -> str | None:
+    try:
+        if not _SIGNED_HASHES_PATH.exists():
+            return None
+        data = json.loads(_SIGNED_HASHES_PATH.read_text(encoding="utf-8"))
+        return data.get(doc_id)
+    except Exception:
+        return None
+
 
 def sign_any_file(file_bytes: bytes, filename: str, private_key, signer_name: str,
                   save_to_supabase: bool = True) -> dict:
@@ -112,6 +135,8 @@ def sign_any_file(file_bytes: bytes, filename: str, private_key, signer_name: st
     else:  # docx
         signed_bytes = media_processor.stamp_qr_on_docx(file_bytes, qr_png, size_cm=2.0)
         out_ext = "docx"
+
+    _save_signed_hash(doc_id, signed_bytes)
 
     supa_saved = False
     supa_error = None
@@ -152,7 +177,7 @@ def sign_any_file(file_bytes: bytes, filename: str, private_key, signer_name: st
     }
 
 
-def verify_qr_payload_with_supabase(qr_text: str, public_key=None) -> dict:
+def verify_qr_payload_with_supabase(qr_text: str, public_key=None, uploaded_bytes: bytes | None = None) -> dict:
     """Verifikasi QR hasil scan kamera/gambar & ambil file asli dari Supabase."""
     res = {"status": "ERROR", "message": "", "signer": None, "timestamp": None,
            "doc_id": None, "record": None}
@@ -191,6 +216,15 @@ def verify_qr_payload_with_supabase(qr_text: str, public_key=None) -> dict:
             return res
         if not signer.verify_digest(public_key, digest, p["sig_bytes"]):
             res.update(status="INVALID", message="Tanda tangan ECDSA tidak valid terhadap file asli.")
+            return res
+
+    if uploaded_bytes is not None:
+        expected_signed_hash = _get_signed_hash(p["doc_id"])
+        if expected_signed_hash and signer.sha256_digest(uploaded_bytes).hex() != expected_signed_hash:
+            res.update(
+                status="INVALID",
+                message="INVALID / TAMPERED: Isi atau byte file telah berubah setelah ditandatangani (hash SHA-256 tidak cocok).",
+            )
             return res
 
     res.update(status="VALID", message="QR valid dan file asli berhasil diambil dari Supabase.")

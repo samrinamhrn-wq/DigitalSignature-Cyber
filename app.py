@@ -1342,9 +1342,9 @@ def _decode_qr_camera_photo(image_bytes: bytes) -> str | None:
     return None
 
 
-def _render_qr_verification_result(qr_text: str, pub) -> None:
+def _render_qr_verification_result(qr_text: str, pub, uploaded_bytes: bytes | None = None) -> None:
     """Jalankan verifikasi payload QR terhadap arsip Supabase dan tampilkan hasilnya."""
-    r = workflow.verify_qr_payload_with_supabase(qr_text, pub)
+    r = workflow.verify_qr_payload_with_supabase(qr_text, pub, uploaded_bytes=uploaded_bytes)
     if r["status"] == "VALID":
         _render_banner("valid", "VALID — Tanda Tangan Terverifikasi", r["message"])
         _render_original_preview(r["record"])
@@ -2145,7 +2145,7 @@ else:
                             if not qr_text:
                                 _render_banner("tampered", "QR Code Tidak Ditemukan", "QR Code tidak ditemukan pada file.")
                             else:
-                                _render_qr_verification_result(qr_text, pub)
+                                _render_qr_verification_result(qr_text, pub, uploaded_bytes=v_file.getvalue())
                 except (KeyManagerError, PdfError, MediaError) as e:
                     st.error(str(e))
 
