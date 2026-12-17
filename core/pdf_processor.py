@@ -84,6 +84,9 @@ def extract_original(signed: bytes, n: int) -> bytes:
 def structure_unchanged(original: bytes, signed: bytes) -> tuple[bool, str]:
     """Pemeriksaan tambahan: apakah ada revisi (incremental) lain setelah tanda tangan
     yang mengubah halaman/anotasi selain stempel QR? (best-effort)"""
+    tail = signed[len(original):]
+    if tail.count(b"%%EOF") != 1:
+        return False, "Terdeteksi revisi incremental tambahan setelah dokumen ditandatangani."
     try:
         o = fitz.open(stream=original, filetype="pdf")
         s = fitz.open(stream=signed, filetype="pdf")
